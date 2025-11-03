@@ -2,6 +2,9 @@ package run
 
 import (
 	"context"
+	"fmt"
+	"os"
+
 	"github.com/ffokildam/ictis-schedule/internal/adapters/schedule"
 	"github.com/ffokildam/ictis-schedule/internal/config"
 	"github.com/ffokildam/ictis-schedule/internal/infrastructure/log"
@@ -10,8 +13,6 @@ import (
 	"github.com/ffokildam/ictis-schedule/internal/schedule/service"
 	"github.com/gofiber/fiber/v2"
 	"go.uber.org/zap"
-	"os"
-	"sync"
 )
 
 var defaultLevel = zap.NewAtomicLevelAt(zap.InfoLevel)
@@ -20,7 +21,7 @@ var defaultLevel = zap.NewAtomicLevelAt(zap.InfoLevel)
 func Run(ctx context.Context) error {
 	cfg, err := config.New()
 	if err != nil {
-		panic(err)
+		return fmt.Errorf("load config: %w", err)
 	}
 	l := log.New(defaultLevel, os.Stdout)
 	ctx = log.WithLogger(ctx, l)
@@ -29,7 +30,7 @@ func Run(ctx context.Context) error {
 
 	redisCache, err := redis.NewRedisClient(ctx, cfg.Redis)
 	if err != nil {
-		panic(err)
+		return fmt.Errorf("init redis client: %w", err)
 	}
 
 	serv := service.NewScheduleService(*redisCache, *cl)
@@ -40,12 +41,9 @@ func Run(ctx context.Context) error {
 
 	app.Post("/schedule", conr.GetSchedule)
 
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		app.Listen(":8081")
-	}()
-	wg.Wait()
+	if err := app.Listen(":8081"); err != nil {
+		return fmt.Errorf("start fiber: %w", err)
+	}
 
 	return nil
 }
