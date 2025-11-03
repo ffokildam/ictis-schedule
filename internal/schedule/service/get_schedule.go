@@ -2,11 +2,14 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"time"
+
 	"github.com/ffokildam/ictis-schedule/internal/data"
 	"github.com/ffokildam/ictis-schedule/internal/infrastructure/log"
 	"github.com/ffokildam/ictis-schedule/internal/models"
-	"time"
+	repoRedis "github.com/ffokildam/ictis-schedule/internal/repository/redis"
 )
 
 func (s *ScheduleService) GetSchedule(ctx context.Context, week int, groupName string) (models.Schedule, error) {
@@ -14,18 +17,37 @@ func (s *ScheduleService) GetSchedule(ctx context.Context, week int, groupName s
 
 	var ScheduleRes models.Schedule
 
-	start := data.Weeks[week]["start"]
-	end := data.Weeks[week]["end"]
+	weekRange, ok := data.Weeks[week]
+	if !ok {
+		l.Errorf("week %d not found", week)
+		return models.Schedule{}, fmt.Errorf("%w: %d", ErrWeekNotFound, week)
+	}
+
+	start, ok := weekRange["start"]
+	if !ok {
+		l.Errorf("week %d start date missing", week)
+		return models.Schedule{}, fmt.Errorf("week %d start date missing", week)
+	}
+
+	end, ok := weekRange["end"]
+	if !ok {
+		l.Errorf("week %d end date missing", week)
+		return models.Schedule{}, fmt.Errorf("week %d end date missing", week)
+	}
+
 	groupUID := data.GroupsMap[groupName]
 	if groupUID == "" {
-		l.Errorf("Group %s not found", groupName)
-		return models.Schedule{}, fmt.Errorf("group UID not found for group %s", groupName)
+		l.Errorf("group %s not found", groupName)
+		return models.Schedule{}, fmt.Errorf("%w: %s", ErrGroupNotFound, groupName)
 	}
 
 	//trying to get from redis
 	err := s.cache.GetWeeklyGroup(ctx, week, groupUID, &ScheduleRes)
 	if err == nil {
 		return ScheduleRes, nil
+	}
+	if err != nil && !errors.Is(err, repoRedis.ErrCacheMiss) {
+		l.Warnf("failed to get schedule from cache: %v", err)
 	}
 
 	//falling back to api if not found
@@ -37,7 +59,11 @@ func (s *ScheduleService) GetSchedule(ctx context.Context, week int, groupName s
 
 	var schedule models.Schedule
 
-	loc, _ := time.LoadLocation("Europe/Moscow")
+	loc, err := time.LoadLocation("Europe/Moscow")
+	if err != nil {
+		l.Warnf("failed to load location: %v", err)
+		loc = time.UTC
+	}
 	schedule.UpdateTime = time.Now().In(loc).Format("2006-01-02 15:04:05")
 
 	for _, e := range resSched.Embedded.Events {
@@ -95,7 +121,9 @@ func (s *ScheduleService) GetSchedule(ctx context.Context, week int, groupName s
 		}
 	}
 
-	s.cache.InsertWeeklyGroup(ctx, week, groupUID, schedule, 1*time.Hour)
+	if err := s.cache.InsertWeeklyGroup(ctx, week, groupUID, schedule, 1*time.Hour); err != nil {
+		l.Warnf("failed to cache schedule: %v", err)
+	}
 
 	return schedule, nil
 }
